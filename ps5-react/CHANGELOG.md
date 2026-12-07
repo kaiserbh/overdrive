@@ -9,6 +9,31 @@
   saying why: over the host limit, refused as too big, host offline at TorBox, or
   conversion failed. Once per download, also for releases in parts.
 
+## Unreleased - game page completion toast
+
+- Show "Download complete" on a game page only when its download finishes while
+  the page is open, not every time the page opens on a finished download or a
+  finished release is picked.
+
+## Unreleased - service heartbeat during checkpoint syncs
+
+- Start the background header check from the bytes written so far instead of
+  statting the partial file, so a long checkpoint fsync on extended storage no
+  longer stalls the service's JavaScript thread and its heartbeat ("The service
+  did not become ready").
+
+## Unreleased - install from extended storage
+
+- Packages on extended storage (`/mnt/ext*`) install through a loopback link the
+  app serves from the file (`Packages.proxy({path, total, file})`, advertised as
+  `packages.proxyFiles`), because the console's install service refuses such a
+  path with `0x80B2150F` (PlayGo "invalid content_uri"). The link and the PKG stay
+  until the console has fetched every byte; a console that has not started within
+  30 minutes, or stops asking for 10, gives the link up and keeps the PKG.
+  `/data` and `/mnt/usb` packages and hosts without the flag install by path.
+  Tested on a PS5: a 43.8 GB PKG on `/mnt/ext1`, refused by path before, installed
+  through the link; the console fetched it all in about two minutes.
+
 ## Unreleased - browser companion latency
 
 - Flush completed bridge results without waiting for another idle interval;
@@ -18,6 +43,21 @@
 - The website adds bounded catalogue caching, request coalescing, one-page
   prefetch and responsive local covers. These remain separate deployment and
   hardware-validation steps; no new PS5 build is produced here.
+
+## Unreleased - faster debrid downloads in the background service
+
+- Let downloads from TorBox, Real-Debrid and Premiumize CDNs use all eight
+  handles of the headless pool, single-file and multipart alike; other hosts
+  keep four. Widen the headless receive window from 256 KiB to 1 MiB.
+- Request new TorBox downloads in 128 MiB ranges instead of 4 MiB. Its CDN
+  answered HTTP 429 with a five-minute Retry-After after about 550 to 780 range
+  requests (roughly 3 GB at 4 MiB), while one browser request ran past 5 GB at
+  100 MB/s. Resumed downloads keep their checkpointed range size.
+- Log each download's speed, connections and retries to the service log every
+  30 seconds.
+- Tested on a PS5 on firmware 8.40 with test build 72d34353: in-Overdrive TorBox
+  downloads held 92 to 119 MB/s on eight connections with no retries and no
+  429s, and a 19 GB download while a demanding game was running caused no stutter.
 
 ## Unreleased - background service recovery and queue controls
 
