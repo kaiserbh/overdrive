@@ -14,13 +14,11 @@ test('other hosts retain their policy and domain suffix spoofing cannot select T
   assert.equal(downloadConnections({}), 64);
 });
 
-test('background downloads from a debrid CDN take eight connections, other hosts four', () => {
-  for (const host of ['download.tb-cdn.io', 'cdn.torbox.app', 'node.real-debrid.com', 'dl.premiumize.me'])
-    assert.equal(backgroundConnections({ url: `https://${host}/file.zip` }), 8);
-  assert.equal(backgroundConnections({ url: 'https://future-cdn.example/file.zip' }, true), 8);
-  for (const host of ['github.com', 'tb-cdn.io.example', 'real-debrid.com.example'])
-    assert.equal(backgroundConnections({ url: `https://${host}/file.zip` }), 4);
-  assert.equal(backgroundConnections({}), 4);
+test('background downloads preserve the foreground provider policy', () => {
+  for (const host of ['download.tb-cdn.io', 'cdn.torbox.app', 'node.real-debrid.com', 'dl.premiumize.me', 'github.com', 'tb-cdn.io.example', 'real-debrid.com.example'])
+    assert.equal(backgroundConnections({url: `https://${host}/file.zip`}), downloadConnections({url: `https://${host}/file.zip`}));
+  assert.equal(backgroundConnections({url: 'https://future-cdn.example/file.zip'}, true), 16);
+  assert.equal(backgroundConnections({}), 64);
 });
 
 test('new TorBox downloads ask for 128 MiB ranges, other hosts 4 MiB', () => {

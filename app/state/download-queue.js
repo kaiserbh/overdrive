@@ -282,8 +282,9 @@ import { VIKING_PAGE_PREFIX, VIKING_PREFIX, describeVikingCapture, linkPageMetad
     // The packages this session serves to the console's own download: rest mode would suspend the app
     // and cut them, so the console stays awake while the app runs with one.
     const serving = /* @__PURE__ */ new Set();
-    const connectionsFor = (options, viaTorbox, viaDebrid) =>
-      Math.min(background ? backgroundConnections(options, viaDebrid) : 64, downloadConnections(options, viaTorbox));
+    // Preserve the tested 1.1.5 throughput policy for both single and multipart downloads.
+    const connectionsFor = (options, viaTorbox) =>
+      background ? backgroundConnections(options, viaTorbox) : downloadConnections(options, viaTorbox);
     const torboxSkipNoticed = /* @__PURE__ */ new Set();
     /** Tells the user once per download why TorBox was passed over, since the host's own speed is far slower. */
     function announceTorboxSkip(job2, skip) {
@@ -1187,8 +1188,9 @@ import { VIKING_PAGE_PREFIX, VIKING_PREFIX, describeVikingCapture, linkPageMetad
           }
         }
         // Archive.org's nodes shed parallel ranges when many arrive together (an HTTP 503 reads as
-        // "Server is busy"): four connections there.
-        const connections = job2.options.archive ? 4 : connectionsFor(transfer, job2.viaTorbox, job2.viaTorbox || job2.viaRealDebrid);
+        // "Server is busy"): four connections there, the sixty-four the other hosts take.
+        // 1.1.5 test: restore the pre-service host policy, including in the background.
+        const connections = job2.options.archive ? 4 : downloadConnections(transfer, job2.viaTorbox);
         task = downloads.enqueue({ ...transfer, rejectHtml: true, mirrors: void 0, connections, adaptive: true, rangeBytes: job2.options.rangeBytes, destination: job2.downloadDestination, storageRoot: job2.root, recoverCompleted: true });
         active2.task = task;
         const stalled = stallWatch(job2, task);
@@ -1893,6 +1895,21 @@ import { VIKING_PAGE_PREFIX, VIKING_PREFIX, describeVikingCapture, linkPageMetad
       const extracted = job2.output?.startsWith(`${job2.root}/downloads/extracted/`) && !job2.publishTo ? [job2.output] : [];
       return [setDirectory(job2), ...extracted].filter((path) => !jobs.some((other) => other !== job2 && [other.release.parts && setDirectory(other), other.output, other.publishTo, other.artifact.destination, other.downloadDestination].some((owned2) => owned2 && (owned2 === path || owned2.startsWith(`${path}/`)))));
     }
+    function cancelledExtractionFiles(job2) {
+      storageIdentity(job2);
+      if (!job2.rootIdentity) throw new Error("This older task has no storage identity. Preserve and inspect its partial files.");
+      const destination = job2.downloadDestination || job2.artifact.destination;
+      const archive = ["", ".part", ".resume", ".resume.tmp", ".complete", ".complete.tmp"].map(suffix => destination + suffix);
+      for (const path of archive) {
+        const info = fs.stat(path);
+        if (info && !info.isFile) throw new Error(`Cannot discard a non-file: ${path}`);
+      }
+      // Extraction starts after the single archive has finished downloading. An
+      // explicit cancel owns that archive too, unlike Retry's partial cleanup.
+      // Only remove recorded, managed paths; published games are left alone.
+      const paths = new Set([job2.output, ...archive]);
+      return ownedPaths(job2).filter(path => paths.has(path) && path.startsWith(`${job2.root}/downloads/`));
+    }
     const removePath = (path) => fs.removeAsync(path).catch((error2) => {
       throw new Error(`Its files were not deleted: ${error2.message}`);
     });
@@ -1953,7 +1970,8 @@ import { VIKING_PAGE_PREFIX, VIKING_PREFIX, describeVikingCapture, linkPageMetad
     }
     async function forget(job2) {
       if ((job2.rootIdentity || job2.written) && !job2.adopted && onOriginalStorage(job2)) {
-        const paths = job2.release.parts ? setFiles(job2) : partialFiles(job2);
+        const paths = job2.release.parts ? setFiles(job2)
+          : job2.output && !job2.publishTo && !job2.published?.length ? cancelledExtractionFiles(job2) : partialFiles(job2);
         if (job2.state === "queued") job2.state = "paused";
         await removing(job2, () => removeAll(paths));
       }
@@ -2579,7 +2597,16 @@ import { VIKING_PAGE_PREFIX, VIKING_PREFIX, describeVikingCapture, linkPageMetad
         const viking = sourceKind(source2) === "vikingfile" || vikingLinkPage(source2);
         const anchor = viking ? "" : captureAnchor(job2.titleId);
         if (browserCapture && (viking || anchor)) {
-          if (captures.has(id)) return;
+          if (captures.has(id)) {
+            // Closing the browser page does not end its armed capture. An explicit
+            // second click must reopen the page, without launching another scanner.
+            // Preparation opens it once armed; validation/confirmation must finish.
+            if (job2.captureState === "capturing") {
+              if (!linking?.openURL(webURL(job2.browserUrl).url)) throw new Error("The browser could not open. Retry or enter the final file link.");
+              console.log("[browser-capture] browser reopened; keeping the armed capture");
+            }
+            return;
+          }
           // A verification may be done while another download runs: the captured link waits in the
           // queue for its turn, and if it expired by then the download asks for the check again. The
           // console's browser is read for one capture at a time.

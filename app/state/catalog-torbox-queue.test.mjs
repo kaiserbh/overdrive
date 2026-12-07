@@ -112,16 +112,16 @@ test('multipart TorBox downloads also use sixteen connections', async () => {
   assert.equal(f.transport[0].connections, 16);
 });
 
-test('multipart TorBox downloads in the background service take eight connections', async () => {
+test('multipart TorBox downloads in the background service take sixteen connections', async () => {
   const f = fixture({ parts: true, waitParts: false, background: true });
   await until(() => f.transport.length);
-  assert.equal(f.transport[0].connections, 8);
+  assert.equal(f.transport[0].connections, 16);
 });
 
-test('multipart downloads from other hosts keep four connections in the background service', async () => {
+test('multipart downloads from other hosts keep the foreground connection policy in the background service', async () => {
   const f = fixture({ parts: true, waitParts: false, background: true, partURL: 'https://files.example.org/part1' });
   await until(() => f.transport.length);
-  assert.equal(f.transport[0].connections, 4);
+  assert.equal(f.transport[0].connections, 64);
   assert.equal(f.transport[0].rangeBytes, 4 * 1024 * 1024);
 });
 

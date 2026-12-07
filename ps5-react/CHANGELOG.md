@@ -1,5 +1,34 @@
 # Changelog
 
+## 1.1.5
+
+- Restore background download parallelism and the native 64-connection budget,
+  retaining provider-specific limits.
+- Add a Files action to move PS4 packages to a selected USB drive's root for
+  PS4Mount, with asynchronous progress, cancellation and storage checks (#99).
+- Fix cancellation during extraction: remove the completed archive and unfinished
+  output instead of refusing cleanup because a final file exists (#139).
+- Include the integrated community fixes detailed below. The user reports positive
+  results on console with build `48b0a432518f+af542275d497`; its verified EXFAT is
+  reused for this release without recompilation.
+
+## Unreleased - integrated community fixes for 1.1.5
+
+- Integrate KaiserBh's PRs #154, #158, #159, #160, #163, #164, #165, #166,
+  #167, #168, #169, #170 and #171. Preserve the contributor's original commits.
+- Retain the 1.1.5 throughput test policy when integrating #158: background
+  downloads use the foreground provider policy, the native pool has 64 handles
+  and receive windows request 2 MiB. Keep larger TorBox ranges, resume handling
+  and speed diagnostics. Existing provider-specific caps remain in place.
+- Combine existing-file and installed-version refusals with #165's deliberate
+  public error messages. Record pending console checks in
+  ../docs/console-tests-community-prs.md; no new console build is produced here.
+
+## Unreleased - installed games in Discover lists
+
+- Say "Installed" after the detail line of installed games in Discover's Most
+  popular, New releases and Top rated lists, whose small covers have no badge.
+
 ## Unreleased - replace an older background service
 
 - When the app finds a background service from an older build, it pauses active downloads, asks that
@@ -65,6 +94,17 @@
   `/data` and `/mnt/usb` packages and hosts without the flag install by path.
   Tested on a PS5: a 43.8 GB PKG on `/mnt/ext1`, refused by path before, installed
   through the link; the console fetched it all in about two minutes.
+
+## 1.1.5 private test - restore download throughput budgets
+
+- Temporarily restore the pre-service connection policy for background file
+  downloads: up to 64 connections, with existing provider-specific caps retained.
+- Restore the headless native pool to 64 connections and its requested socket
+  receive window to 2 MiB. Restore PKG proxy clients to 32 and read-ahead workers
+  to eight. Keep range validation, unique-byte accounting, cancellation recovery
+  and small-metadata-probe handling from 1.1.4.
+- This is a throughput comparison build for issue #155, not evidence that the
+  previously reported console-wide network outage is resolved.
 
 ## Unreleased - browser companion latency
 
