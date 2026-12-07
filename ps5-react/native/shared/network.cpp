@@ -38,16 +38,9 @@ using Clock = std::chrono::steady_clock;
 // Every transfer holds one block while it fills, so the pool must stay well above the connection
 // count: at 64 connections, 256 KiB blocks left none free for the writer queue.
 constexpr std::size_t block_size = 128 * 1024, block_count = 128;
-#ifdef PS5_REACT_HEADLESS
-// Leave sockets and kernel receive buffers available to the running game and
-// system services. This cap also covers native requests outside the JS queue.
-constexpr unsigned max_connections = 8, max_jobs = 8, max_ranges = 65536;
-/// A connection receives about one window per round trip; 1 MiB allows about 32 Mbit/s per connection at 250 ms.
-constexpr int receive_window = 1024 * 1024;
-#else
+// 1.1.5 test: use the pre-service connection budget in both process types.
 constexpr int receive_window = 2 * 1024 * 1024;
 constexpr unsigned max_connections = 64, max_jobs = 8, max_ranges = 65536;
-#endif
 // The smallest part a range is split into: each split costs a request and closes the cut connection.
 constexpr std::uint64_t min_split = 1024 * 1024;
 // Two writers keep one large write going while the next batch is copied; more did not raise PS5 storage
