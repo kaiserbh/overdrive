@@ -282,6 +282,16 @@ import { VIKING_PAGE_PREFIX, VIKING_PREFIX, describeVikingCapture, linkPageMetad
     const serving = /* @__PURE__ */ new Set();
     const connectionsFor = (options, viaTorbox, viaDebrid) =>
       Math.min(background ? backgroundConnections(options, viaDebrid) : 64, downloadConnections(options, viaTorbox));
+    const torboxSkipNoticed = /* @__PURE__ */ new Set();
+    /** Tells the user once per download why TorBox was passed over, since the host's own speed is far slower. */
+    function announceTorboxSkip(job2, skip) {
+      if (!skip?.host || torboxSkipNoticed.has(job2.id)) return;
+      torboxSkipNoticed.add(job2.id);
+      const values = { host: skip.host, limit: skip.limitBytes ? formatBytes(skip.limitBytes) : "" };
+      const key = skip.reason === "size" ? skip.limitBytes ? "downloads.notice.torboxLimit" : "downloads.notice.torboxTooBig"
+        : skip.reason === "offline" ? "downloads.notice.torboxOffline" : "downloads.notice.torboxFailed";
+      notifications.show(t(key, values), job2.title);
+    }
     let jobs = [];
     let active2 = null;
     let ticks = 0;
@@ -542,6 +552,13 @@ import { VIKING_PAGE_PREFIX, VIKING_PREFIX, describeVikingCapture, linkPageMetad
       destination: `${root2}/downloads/extracted/${release.filename}`,
       nextAction: "extracted"
     } : formats.artifact(release, root2);
+    /** A release listed without a format takes its package or image name only once its headers are read, so those names are checked before it downloads. */
+    function existingCopy(release, root2, artifact2) {
+      const paths = [artifact2.destination];
+      if (!release.parts && artifact2.nextAction === "downloaded" && typeof formats.detected === "function")
+        for (const kind of ["pkg", ...formats.images || []]) paths.push(formats.detected(release, root2, kind).destination);
+      return paths.find((path) => fs.exists(path));
+    }
     function sourceOptions(job2, signal) {
       const previous = job2.message;
       const source = job2.currentSource || job2.release;
@@ -549,6 +566,7 @@ import { VIKING_PAGE_PREFIX, VIKING_PREFIX, describeVikingCapture, linkPageMetad
       return {
         signal, directURL: job2.directURL,
         catalog: job2.gameId !== "link" && !job2.release.link && !authenticatedArchive,
+        onTorboxSkip: (skip) => announceTorboxSkip(job2, skip),
         onProgress(report) {
           const percent = report && Number.isFinite(report.progress)
             ? ` ${Math.round(Math.max(0, Math.min(1, report.progress)) * 100)}%` : "";
@@ -2403,7 +2421,8 @@ import { VIKING_PAGE_PREFIX, VIKING_PREFIX, describeVikingCapture, linkPageMetad
         // download signs in and tries it (archive-account.js).
         if (release.unavailableReason && !(archiveAuth?.enabled?.() && archiveAuth.isArchive(release.browserUrl || release.url || ""))) throw refusal(release.unavailableReason);
         const artifact2 = artifactFor(release, root2);
-        if (fs.exists(artifact2.destination)) throw refusal("Destination already exists. Choose another release or inspect the existing file.");
+        const copy = existingCopy(release, root2, artifact2);
+        if (copy) throw refusal(`Already downloaded: ${copy}. Delete it to download this release again.`);
         if (jobs.some((job2) => job2.artifact.destination === artifact2.destination)) throw refusal("Another queued release owns this filename.");
         const orphan = fs.exists(`${artifact2.destination}.part`);
         if (jobs.length === 32) jobs = jobs.filter((job2) => !COMPLETE.includes(job2.state));
