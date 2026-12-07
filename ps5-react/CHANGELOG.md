@@ -6,6 +6,13 @@
   the page is open, not every time the page opens on a finished download or a
   finished release is picked.
 
+## Unreleased - service heartbeat during checkpoint syncs
+
+- Start the background header check from the bytes written so far instead of
+  statting the partial file, so a long checkpoint fsync on extended storage no
+  longer stalls the service's JavaScript thread and its heartbeat ("The service
+  did not become ready").
+
 ## Unreleased - install from extended storage
 
 - Packages on extended storage (`/mnt/ext*`) install through a loopback link the
