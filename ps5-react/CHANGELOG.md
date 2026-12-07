@@ -9,6 +9,14 @@
   saying why: over the host limit, refused as too big, host offline at TorBox, or
   conversion failed. Once per download, also for releases in parts.
 
+## Unreleased - download refusals through the background service
+
+- With the background service on, a download the queue refuses ("Destination
+  already exists", "Not enough space", "Queue has 32 unfinished downloads", a
+  catalog's unavailable reason, an open verification) now shows that reason
+  instead of "The service could not complete this action." Unexpected errors
+  still show the generic message.
+
 ## Unreleased - game page completion toast
 
 - Show "Download complete" on a game page only when its download finishes while
