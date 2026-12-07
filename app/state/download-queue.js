@@ -10,7 +10,7 @@
 import { INCOMPLETE_PART, STALE_PARTIAL, cause } from '../downloads/errors.js';
 import { t } from '../i18n/core.js';
 import { archivePassword } from './archive-password.js';
-import { downloadConnections } from './download-connections.js';
+import { backgroundConnections, downloadConnections, freshRangeBytes } from './download-connections.js';
 import { BrowserRequired, archiveRefusal, cancellation, createSourceResolver, sourceKind, webURL } from './download-sources.js';
 import { LINK_PREFIX, captureAnchor, linkForLog, otherSourceLink, validateCapturedLink } from './browser-links.js';
 import { readJSON } from './read-json.js';
@@ -24,6 +24,12 @@ import { VIKING_PAGE_PREFIX, VIKING_PREFIX, describeVikingCapture, linkPageMetad
   var ACTIVE = ["resolving", "connecting", "downloading", "verifying", "extracting", "installing", "pausing"];
   var BUSY = ["queued", ...ACTIVE];
   var COMPLETE = ["downloaded", "file-downloaded", "installer-required", "installed", "extraction-required", "extracted"];
+  /** The service log gets one speed line per download this often, so a slow transfer can be diagnosed from a submitted log. */
+  var THROUGHPUT_LOG_MS = 30e3;
+  function throughputLine(job, progress) {
+    const percent = job.total ? ` ${Math.floor(job.written / job.total * 100)}%` : "";
+    return `[download-queue] ${job.id}: ${(job.bytesPerSecond / 1048576).toFixed(1)} MiB/s on ${job.connections} connections, ${progress.retries || 0} retries${percent}`;
+  }
   var ADOPTED = "A partial download from another source holds this name. Retry starts over and replaces it, or resume it from its original source.";
   var DELETED = "Its partial files were deleted. Restart to download it again, or remove it.";
   var REMOVAL_CUT = "The app closed while deleting its files. Delete it again.";
@@ -274,6 +280,8 @@ import { VIKING_PAGE_PREFIX, VIKING_PREFIX, describeVikingCapture, linkPageMetad
     // The packages this session serves to the console's own download: rest mode would suspend the app
     // and cut them, so the console stays awake while the app runs with one.
     const serving = /* @__PURE__ */ new Set();
+    const connectionsFor = (options, viaTorbox, viaDebrid) =>
+      Math.min(background ? backgroundConnections(options, viaDebrid) : 64, downloadConnections(options, viaTorbox));
     let jobs = [];
     let active2 = null;
     let ticks = 0;
@@ -664,6 +672,62 @@ import { VIKING_PAGE_PREFIX, VIKING_PREFIX, describeVikingCapture, linkPageMetad
         return 0;
       }
     }
+    /**
+     * The console's install service refuses a path on extended storage (0x80B2150F, PlayGo "invalid
+     * content_uri"), so such a package is served from the app on 127.0.0.1 and installed by that
+     * link, as PS5 PKG Manager does. Null when the package installs by its path as before.
+     */
+    async function serveFile(job2, path) {
+      if (!path.startsWith("/mnt/ext") || typeof packages.proxy !== "function" || packages.proxyFiles !== true) return null;
+      let served = null;
+      try {
+        const total = fs.stat(path)?.size;
+        if (!total) return null;
+        served = packages.proxy({ path, total, file: path.slice(path.lastIndexOf("/") + 1) });
+        const response = await http.request(served.localUrl, { headers: { Range: `bytes=0-${PKG_PROBE_BYTES - 1}` }, followRedirects: false, maxBytes: 64 * 1024 });
+        const head = response.status === 206 ? await response.text() : "";
+        const identity = packageIdentity(head);
+        if (!identity || identity.contentId === void 0) throw new Error(`the served link did not show a PKG header with its content ID (HTTP ${response.status})`);
+        const probed = packages.proxyStats().find((item) => item.token === served.token)?.requests || 0;
+        console.log(`[download-queue] ${job2.id}: installing ${path} through 127.0.0.1:${served.port}, link ${served.token.slice(0, 8)}`);
+        return { ...served, contentId: identity.contentId, probed };
+      } catch (error2) {
+        console.log(`[download-queue] ${job2.id}: ${path} installs by its path, it could not be served: ${error2.message}`);
+        if (served) packages.proxyRemove(served.token);
+        return null;
+      }
+    }
+    var SERVED_POLL_MS = 2e3;
+    /** How long the console may take to start fetching a served package: its own queue may hold it behind others. */
+    var SERVED_START_MS = 30 * 60e3;
+    /** How long a console that has started may stop asking before the link is given up, as a download paused in its queue. */
+    var SERVED_IDLE_MS = 10 * 60e3;
+    /**
+     * Waits until the console has fetched the whole served package, has stopped asking for it, or the
+     * link is gone. True only when every byte was fetched, so the package may be deleted; false when it
+     * was given up, which keeps the package. The app's own header probe is not the console starting.
+     * A pause or cancel during the wait fails the install as it would while installing.
+     */
+    async function fetchedWhole(served) {
+      let stopped = false;
+      active2.task = { cancel: () => { stopped = true; } };
+      while (!stopped) {
+        let entry;
+        try {
+          entry = packages.proxyStats().find((item) => item.token === served.token);
+        } catch {
+          return false;
+        }
+        if (!entry) return false;
+        if ((entry.unique ?? entry.delivered) >= entry.total) return true;
+        if (entry.idleMs >= ((entry.requests || 0) > (served.probed || 0) ? SERVED_IDLE_MS : SERVED_START_MS)) {
+          console.log(`[download-queue] the console stopped fetching link ${served.token.slice(0, 8)}; its package is kept`);
+          return false;
+        }
+        await wait(SERVED_POLL_MS);
+      }
+      throw new Error("cancelled");
+    }
     async function install(job2) {
       const paths = job2.packages ?? [job2.downloadDestination || job2.artifact.destination];
       const backport = (path) => /backport/i.test(path);
@@ -676,7 +740,8 @@ import { VIKING_PAGE_PREFIX, VIKING_PREFIX, describeVikingCapture, linkPageMetad
           job2.error = "";
           job2.message = "";
           change();
-          const task = packages.install({ path, name: job2.title });
+          const served = await serveFile(job2, path);
+          const task = packages.install(served ? { url: served.localUrl, name: job2.title, contentId: served.contentId } : { path, name: job2.title });
           active2.task = task;
           const off = task.subscribe((progress) => {
             job2.written = progress.written || 0;
@@ -685,12 +750,13 @@ import { VIKING_PAGE_PREFIX, VIKING_PREFIX, describeVikingCapture, linkPageMetad
           });
           try {
             await task.done;
-            installed.push(path);
+            if (!served || await fetchedWhole(served)) installed.push(path);
           } catch (error2) {
             console.log(`[download-queue] install refused ${path}: ${consoleFailure(error2.message)}`);
             if (!backport(path) || paths.every(backport)) throw error2;
           } finally {
             off();
+            if (served) packages.proxyRemove(served.token);
           }
         }
         job2.state = "installed";
@@ -717,6 +783,12 @@ import { VIKING_PAGE_PREFIX, VIKING_PREFIX, describeVikingCapture, linkPageMetad
     var STREAMABLE = ["pkg", "fpkg", "binary"];
     var PKG_PROBE_BYTES = 4096;
     var PS4_CONTENT_ID = /[A-Z]{2}\d{4}-[A-Z]{4}\d{5}_\d{2}-[A-Z0-9]{16}/;
+    /** What a package's first bytes say: null for anything but a PKG, and no `contentId` for a PS4 header that names none. */
+    var packageIdentity = (head) => {
+      const ps4 = head.startsWith("\x7FCNT");
+      if (!ps4 && !head.startsWith("\x7FFIH")) return null;
+      return { ps4, contentId: ps4 ? head.slice(0, 256).match(PS4_CONTENT_ID)?.[0] : "" };
+    };
     // How long the console has to start fetching the link before the app leaves it to the console.
     var STREAM_WATCH_MS = streamWatchMs;
     // How big the package is, from the range the host answered with: next to the internal drive's free
@@ -755,18 +827,17 @@ import { VIKING_PAGE_PREFIX, VIKING_PREFIX, describeVikingCapture, linkPageMetad
           return null;
         }
         const head = await response.text();
-        const ps4 = head.startsWith("\x7FCNT"), ps5 = head.startsWith("\x7FFIH");
-        const contentId = ps4 ? head.slice(0, 256).match(PS4_CONTENT_ID)?.[0] : "";
+        const identity = packageIdentity(head);
         // Said out loud: a silent decline leaves "downloading it here instead" with no reason next to it.
-        if (!ps4 && !ps5) {
+        if (!identity) {
           console.log(`[download-queue] ${job2.id}: not streamed, its first bytes are not a PKG`);
           return null;
         }
-        if (contentId === void 0) {
+        if (identity.contentId === void 0) {
           console.log(`[download-queue] ${job2.id}: not streamed, its PS4 header names no content ID`);
           return null;
         }
-        return { url, contentId, kind: ps4 ? "PS4" : "PS5", total: packageSize(response.headers), headers: response.headers,
+        return { url, contentId: identity.contentId, kind: identity.ps4 ? "PS4" : "PS5", total: packageSize(response.headers), headers: response.headers,
           ...(Object.keys(requestHeaders).length ? {requestHeaders} : {}) };
       }
       return null;
@@ -1065,7 +1136,7 @@ import { VIKING_PAGE_PREFIX, VIKING_PREFIX, describeVikingCapture, linkPageMetad
         active2.transferring = true;
         const rangeBytes = fs.exists(job2.downloadDestination + ".part")
           ? job2.checkpointRangeBytes || job2.options.rangeBytes || 16 * 1024 * 1024
-          : 4 * 1024 * 1024;
+          : freshRangeBytes(job2.options, job2.viaTorbox);
         if (job2.options.rangeBytes !== rangeBytes || job2.checkpointRangeBytes !== rangeBytes) {
           job2.options.rangeBytes = job2.checkpointRangeBytes = rangeBytes;
           change();
@@ -1088,11 +1159,12 @@ import { VIKING_PAGE_PREFIX, VIKING_PREFIX, describeVikingCapture, linkPageMetad
           }
         }
         // Archive.org's nodes shed parallel ranges when many arrive together (an HTTP 503 reads as
-        // "Server is busy"): four connections there, the sixty-four the other hosts take.
-        const connections = Math.min(background ? 4 : 64, job2.options.archive ? 4 : downloadConnections(transfer, job2.viaTorbox));
+        // "Server is busy"): four connections there.
+        const connections = job2.options.archive ? 4 : connectionsFor(transfer, job2.viaTorbox, job2.viaTorbox || job2.viaRealDebrid);
         task = downloads.enqueue({ ...transfer, rejectHtml: true, mirrors: void 0, connections, adaptive: true, rangeBytes: job2.options.rangeBytes, destination: job2.downloadDestination, storageRoot: job2.root, recoverCompleted: true });
         active2.task = task;
         const stalled = stallWatch(job2, task);
+        let throughputLogged = Date.now();
         unsubscribe = task.subscribe((progress) => {
           if (job2.state === "pausing") return;
           if (ACTIVE.includes(progress.state)) job2.state = progress.state;
@@ -1103,6 +1175,10 @@ import { VIKING_PAGE_PREFIX, VIKING_PREFIX, describeVikingCapture, linkPageMetad
           job2.received = progress.received || 0;
           job2.connections = progress.connections || 0;
           job2.bytesPerSecond = progress.bytesPerSecond || 0;
+          if (progress.state === "downloading" && Date.now() - throughputLogged >= THROUGHPUT_LOG_MS) {
+            throughputLogged = Date.now();
+            console.log(throughputLine(job2, progress));
+          }
           if (job2.written > 0) {
             delete job2.adopted;
             // Receiving again: a later refusal may sign in again (archive-account.js).
@@ -1205,7 +1281,7 @@ import { VIKING_PAGE_PREFIX, VIKING_PREFIX, describeVikingCapture, linkPageMetad
     // result that comes once the transfer has ended is left to the check after it.
     function checkHeaders(job2, path, task) {
       const tries = inspections.get(job2) || 0;
-      if (job2.inspected || checking.has(job2) || tries >= 3 || !archives?.inspectAsync || archives.supportsAsyncInspection === false || !fs.exists(path)) return;
+      if (job2.inspected || checking.has(job2) || tries >= 3 || !archives?.inspectAsync || archives.supportsAsyncInspection === false || !(job2.written > 0)) return;
       inspections.set(job2, tries + 1);
       checking.add(job2);
       headers([path], "while downloading").then(({ kind, refusal, title }) => {
@@ -1661,7 +1737,7 @@ import { VIKING_PAGE_PREFIX, VIKING_PREFIX, describeVikingCapture, linkPageMetad
           active2.transferring = true;
           const rangeBytes = fs.exists(part.destination + ".part")
             ? part.checkpointRangeBytes || part.options.rangeBytes || 32 * 1024 * 1024
-            : 4 * 1024 * 1024;
+            : freshRangeBytes(part.options, part.viaTorbox);
           if (part.options.rangeBytes !== rangeBytes || part.checkpointRangeBytes !== rangeBytes) {
             part.options.rangeBytes = part.checkpointRangeBytes = rangeBytes;
             change();
@@ -1669,13 +1745,14 @@ import { VIKING_PAGE_PREFIX, VIKING_PREFIX, describeVikingCapture, linkPageMetad
           const task = downloads.enqueue({
             ...part.options,
             rejectHtml: true,
-            connections: downloadConnections(part.options, part.viaTorbox),
+            connections: connectionsFor(part.options, part.viaTorbox, part.viaTorbox || part.viaRealDebrid),
             adaptive: true,
             destination: part.destination,
             storageRoot: job2.root,
             recoverCompleted: true
           });
           active2.task = task;
+          let throughputLogged = Date.now();
           const off = task.subscribe((progress) => {
             if (job2.state === "pausing") return;
             if (ACTIVE.includes(progress.state)) job2.state = progress.state;
@@ -1687,6 +1764,10 @@ import { VIKING_PAGE_PREFIX, VIKING_PREFIX, describeVikingCapture, linkPageMetad
             job2.received = progress.received || 0;
             job2.connections = progress.connections || 0;
             job2.bytesPerSecond = progress.bytesPerSecond || 0;
+            if (progress.state === "downloading" && Date.now() - throughputLogged >= THROUGHPUT_LOG_MS) {
+              throughputLogged = Date.now();
+              console.log(throughputLine(job2, progress));
+            }
             if (++ticks % 20 === 0) {
               delete job2.launches;
               try {
